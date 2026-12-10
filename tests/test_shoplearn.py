@@ -116,18 +116,43 @@ class CheckpointTests(unittest.TestCase):
                 [[float(x) if x is not None else -np.inf for x in row] for row in split_data["q"]])))
             self.assertEqual(len(result["policy"]), 11)
 
+    def test_resume_can_write_a_new_file_across_episode_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "first-session.json"
+            continued = root / "continued.json"
+            uninterrupted = root / "uninterrupted.json"
+            initial = cli("train", "--fee", "200", "--days", "99", "--seed", "31",
+                          "--out", str(first))
+            self.assertEqual(initial.returncode, 0, initial.stderr)
+            resumed = cli("train", "--fee", "200", "--days", "102", "--seed", "31",
+                          "--resume", str(first), "--out", str(continued))
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            whole = cli("train", "--fee", "200", "--days", "201", "--seed", "31",
+                        "--out", str(uninterrupted))
+            self.assertEqual(whole.returncode, 0, whole.stderr)
+            self.assertEqual(json.loads(continued.read_text(encoding="utf-8")),
+                             json.loads(uninterrupted.read_text(encoding="utf-8")))
+            self.assertTrue(first.exists())
+
     def test_resume_mismatch_does_not_write_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             checkpoint, output = root / "saved.json", root / "should-not-exist.json"
-            self.assertEqual(cli("train", "--fee", "0", "--days", "3", "--seed", "1",
-                                 "--out", str(checkpoint)).returncode, 0)
-            result = cli("train", "--fee", "50", "--days", "2", "--seed", "1",
-                         "--resume", str(checkpoint), "--out", str(output))
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("error:", result.stderr)
-            self.assertNotIn("Traceback", result.stderr)
-            self.assertFalse(output.exists())
+            trained = cli("train", "--fee", "0", "--days", "3", "--seed", "1",
+                          "--alpha", "0.6", "--half-life", "30", "--epsilon", "0.3",
+                          "--out", str(checkpoint))
+            self.assertEqual(trained.returncode, 0, trained.stderr)
+            mismatches = (("--fee", "50"), ("--seed", "2"), ("--alpha", "0.5"),
+                          ("--half-life", "31"), ("--epsilon", "0.2"))
+            for flag, value in mismatches:
+                with self.subTest(flag=flag):
+                    result = cli("train", "--fee", "0", "--days", "2", "--seed", "1",
+                                 "--resume", str(checkpoint), "--out", str(output), flag, value)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("error:", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertFalse(output.exists())
 
     def test_bad_checkpoint_has_short_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -167,6 +192,8 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(parsed["n_seeds"], 2)
         self.assertEqual([row["route"] for row in parsed["routes"]],
                          ["order-up-to sweep", "value iteration", "Q-learning"])
+        for row in parsed["routes"]:
+            self.assertTrue({"route", "runs", "regret_mean", "score_sd"}.issubset(row))
         self.assertEqual(len(result.stdout.splitlines()), 1)
 
 
